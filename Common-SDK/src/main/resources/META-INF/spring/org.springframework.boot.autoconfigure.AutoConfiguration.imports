@@ -1,0 +1,2 @@
+com.notification.common.autoconfigure.CommonWebAutoConfiguration
+com.notification.common.autoconfigure.CommonKafkaErrorAutoConfiguration
