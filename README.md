@@ -109,7 +109,9 @@ docker compose --profile tools up --build
 
 | UI / Endpoint | URL |
 |---|---|
+| Notification API (Swagger UI) | `http://localhost:8080/swagger-ui.html` |
 | Notification API (Health / Metrics) | `http://localhost:8080/actuator/health` |
+| Audit Service (Swagger UI) | `http://localhost:8086/swagger-ui.html` |
 | Audit Service (Health / Query API) | `http://localhost:8086/api/v1/audits` |
 | Kafka UI | `http://localhost:8090` |
 | Mailpit Web UI (Delivered Emails) | `http://localhost:8025` |
