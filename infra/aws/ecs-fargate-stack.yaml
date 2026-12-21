@@ -1,0 +1,455 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Scalable Notification Service - AWS ECS Fargate + ALB + ECR + CloudWatch + Security Groups.
+  Designed for low-cost portfolio demos (public subnets with SG-chained ALB to avoid NAT Gateway cost)
+  and easy one-command teardown.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: notification-service
+  DesiredCount:
+    Type: Number
+    Default: 1
+    Description: Set to 0 to pause all Fargate tasks without deleting the stack
+  MongoUri:
+    Type: String
+    NoEcho: true
+    Description: MongoDB Atlas connection string
+  RedisHost:
+    Type: String
+    Description: Redis endpoint hostname (e.g. Upstash or ElastiCache)
+  RedisPort:
+    Type: Number
+    Default: 6379
+  KafkaBootstrapServers:
+    Type: String
+    Description: Kafka bootstrap servers (e.g. Redpanda/Confluent Cloud or EC2)
+  MailHost:
+    Type: String
+    Default: localhost
+  MailPort:
+    Type: Number
+    Default: 1025
+
+Resources:
+  # ---------------- Networking (VPC + 2 Public Subnets across 2 AZs for ALB) ----------------
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-vpc'
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+
+  VPCGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref VPC
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: VPCGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.0.2.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      MapPublicIpOnLaunch: true
+
+  SubnetARouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  SubnetBRouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetB
+      RouteTableId: !Ref PublicRouteTable
+
+  # ---------------- Security Groups (SG-to-SG chaining) ----------------
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow HTTP ingress to ALB
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+
+  EcsTasksSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow traffic to API (8080) and Audit (8086) only from ALB
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          SourceSecurityGroupId: !Ref AlbSecurityGroup
+        - IpProtocol: tcp
+          FromPort: 8086
+          ToPort: 8086
+          SourceSecurityGroupId: !Ref AlbSecurityGroup
+
+  # ---------------- ECR Repositories (Keep last 5 images) ----------------
+  ApiEcrRepo:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: notification-api
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Keep last 5","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":5},"action":{"type":"expire"}}]}'
+
+  ProcessorEcrRepo:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: notification-processor
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Keep last 5","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":5},"action":{"type":"expire"}}]}'
+
+  WorkerEcrRepo:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: channel-worker
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Keep last 5","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":5},"action":{"type":"expire"}}]}'
+
+  AuditEcrRepo:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: audit-service
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Keep last 5","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":5},"action":{"type":"expire"}}]}'
+
+  # ---------------- IAM Roles (Task Execution Role vs Application Task Role) ----------------
+  EcsTaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+  EcsTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+
+  # ---------------- CloudWatch Log Groups (7-day retention) ----------------
+  ApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /ecs/notification-api
+      RetentionInDays: 7
+
+  ProcessorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /ecs/notification-processor
+      RetentionInDays: 7
+
+  WorkerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /ecs/channel-worker
+      RetentionInDays: 7
+
+  AuditLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /ecs/audit-service
+      RetentionInDays: 7
+
+  # ---------------- Application Load Balancer + Path-Based Routing ----------------
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub '${ProjectName}-alb'
+      Scheme: internet-facing
+      SecurityGroups: [!Ref AlbSecurityGroup]
+      Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+
+  ApiTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${ProjectName}-api-tg'
+      Port: 8080
+      Protocol: HTTP
+      TargetType: ip
+      VpcId: !Ref VPC
+      HealthCheckPath: /actuator/health
+      HealthCheckIntervalSeconds: 30
+
+  AuditTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${ProjectName}-audit-tg'
+      Port: 8086
+      Protocol: HTTP
+      TargetType: ip
+      VpcId: !Ref VPC
+      HealthCheckPath: /actuator/health
+      HealthCheckIntervalSeconds: 30
+
+  HttpListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref ApiTargetGroup
+
+  AuditListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref HttpListener
+      Priority: 10
+      Conditions:
+        - Field: path-pattern
+          Values: ['/api/v1/audits*']
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref AuditTargetGroup
+
+  # ---------------- ECS Cluster, Task Definitions & Services ----------------
+  EcsCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: !Sub '${ProjectName}-cluster'
+
+  ApiTaskDef:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: notification-api
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !Ref EcsTaskExecutionRole
+      TaskRoleArn: !Ref EcsTaskRole
+      ContainerDefinitions:
+        - Name: notification-api
+          Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/notification-api:latest'
+          PortMappings:
+            - ContainerPort: 8080
+          Environment:
+            - Name: SPRING_MONGODB_URI
+              Value: !Ref MongoUri
+            - Name: SPRING_DATA_REDIS_HOST
+              Value: !Ref RedisHost
+            - Name: SPRING_DATA_REDIS_PORT
+              Value: !Ref RedisPort
+            - Name: SPRING_KAFKA_BOOTSTRAP_SERVERS
+              Value: !Ref KafkaBootstrapServers
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref ApiLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  ProcessorTaskDef:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: notification-processor
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !Ref EcsTaskExecutionRole
+      TaskRoleArn: !Ref EcsTaskRole
+      ContainerDefinitions:
+        - Name: notification-processor
+          Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/notification-processor:latest'
+          PortMappings:
+            - ContainerPort: 8081
+          Environment:
+            - Name: SPRING_MONGODB_URI
+              Value: !Ref MongoUri
+            - Name: SPRING_DATA_REDIS_HOST
+              Value: !Ref RedisHost
+            - Name: SPRING_DATA_REDIS_PORT
+              Value: !Ref RedisPort
+            - Name: SPRING_KAFKA_BOOTSTRAP_SERVERS
+              Value: !Ref KafkaBootstrapServers
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref ProcessorLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  WorkerTaskDef:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: channel-worker
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !Ref EcsTaskExecutionRole
+      TaskRoleArn: !Ref EcsTaskRole
+      ContainerDefinitions:
+        - Name: channel-worker
+          Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/channel-worker:latest'
+          PortMappings:
+            - ContainerPort: 8083
+          Environment:
+            - Name: SPRING_DATA_REDIS_HOST
+              Value: !Ref RedisHost
+            - Name: SPRING_DATA_REDIS_PORT
+              Value: !Ref RedisPort
+            - Name: SPRING_KAFKA_BOOTSTRAP_SERVERS
+              Value: !Ref KafkaBootstrapServers
+            - Name: SPRING_MAIL_HOST
+              Value: !Ref MailHost
+            - Name: SPRING_MAIL_PORT
+              Value: !Ref MailPort
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref WorkerLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  AuditTaskDef:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: audit-service
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !Ref EcsTaskExecutionRole
+      TaskRoleArn: !Ref EcsTaskRole
+      ContainerDefinitions:
+        - Name: audit-service
+          Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/audit-service:latest'
+          PortMappings:
+            - ContainerPort: 8086
+          Environment:
+            - Name: SPRING_MONGODB_URI
+              Value: !Ref MongoUri
+            - Name: SPRING_KAFKA_BOOTSTRAP_SERVERS
+              Value: !Ref KafkaBootstrapServers
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref AuditLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  ApiService:
+    Type: AWS::ECS::Service
+    DependsOn: HttpListener
+    Properties:
+      ServiceName: notification-api-service
+      Cluster: !Ref EcsCluster
+      TaskDefinition: !Ref ApiTaskDef
+      LaunchType: FARGATE
+      DesiredCount: !Ref DesiredCount
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          SecurityGroups: [!Ref EcsTasksSecurityGroup]
+          Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+      LoadBalancers:
+        - ContainerName: notification-api
+          ContainerPort: 8080
+          TargetGroupArn: !Ref ApiTargetGroup
+
+  ProcessorService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: notification-processor-service
+      Cluster: !Ref EcsCluster
+      TaskDefinition: !Ref ProcessorTaskDef
+      LaunchType: FARGATE
+      DesiredCount: !Ref DesiredCount
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          SecurityGroups: [!Ref EcsTasksSecurityGroup]
+          Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+
+  WorkerService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: channel-worker-service
+      Cluster: !Ref EcsCluster
+      TaskDefinition: !Ref WorkerTaskDef
+      LaunchType: FARGATE
+      DesiredCount: !Ref DesiredCount
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          SecurityGroups: [!Ref EcsTasksSecurityGroup]
+          Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+
+  AuditService:
+    Type: AWS::ECS::Service
+    DependsOn: AuditListenerRule
+    Properties:
+      ServiceName: audit-service
+      Cluster: !Ref EcsCluster
+      TaskDefinition: !Ref AuditTaskDef
+      LaunchType: FARGATE
+      DesiredCount: !Ref DesiredCount
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          SecurityGroups: [!Ref EcsTasksSecurityGroup]
+          Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+      LoadBalancers:
+        - ContainerName: audit-service
+          ContainerPort: 8086
+          TargetGroupArn: !Ref AuditTargetGroup
+
+Outputs:
+  AlbDnsName:
+    Description: Public DNS endpoint for Notification API & Audit Service
+    Value: !Sub 'http://${LoadBalancer.DNSName}'
+  EcsClusterName:
+    Value: !Ref EcsCluster

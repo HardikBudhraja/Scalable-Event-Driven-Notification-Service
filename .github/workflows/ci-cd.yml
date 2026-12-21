@@ -1,0 +1,119 @@
+name: CI/CD - Build, Test, Docker & AWS ECS Deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write # Needed for AWS OIDC federation
+  contents: read
+
+env:
+  AWS_REGION: ap-south-1
+  ECS_CLUSTER: notification-service-cluster
+
+jobs:
+  build-and-test:
+    name: Maven Reactor Build & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Make Maven wrapper executable
+        run: chmod +x Notification-API-Service/mvnw
+
+      - name: Build Common-SDK and run tests across all modules
+        run: ./Notification-API-Service/mvnw -B clean test
+
+  docker-verify:
+    name: Verify Multi-Stage Docker Builds
+    runs-on: ubuntu-latest
+    needs: build-and-test
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - Notification-API-Service
+          - Notification-Processor
+          - Channel-Worker
+          - Audit-Service
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image (dry run)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.service }}/Dockerfile
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy-aws-ecs:
+    name: Push to ECR & Deploy to ECS Fargate
+    runs-on: ubuntu-latest
+    needs: [build-and-test, docker-verify]
+    # Enable by setting repository variable AWS_DEPLOY_ENABLED=true once ECS/ECR infra is provisioned.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AWS_DEPLOY_ENABLED == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - dir: Notification-API-Service
+            repo: notification-api
+            ecs_service: notification-api-service
+          - dir: Notification-Processor
+            repo: notification-processor
+            ecs_service: notification-processor-service
+          - dir: Channel-Worker
+            repo: channel-worker
+            ecs_service: channel-worker-service
+          - dir: Audit-Service
+            repo: audit-service
+            ecs_service: audit-service
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC Role preferred; falls back to IAM keys if configured)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push image to ECR
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          IMAGE_URI="$ECR_REGISTRY/${{ matrix.repo }}"
+          docker build -f "${{ matrix.dir }}/Dockerfile" -t "$IMAGE_URI:$IMAGE_TAG" -t "$IMAGE_URI:latest" .
+          docker push "$IMAGE_URI:$IMAGE_TAG"
+          docker push "$IMAGE_URI:latest"
+
+      - name: Trigger rolling ECS Fargate deployment
+        run: |
+          aws ecs update-service \
+            --cluster "${{ env.ECS_CLUSTER }}" \
+            --service "${{ matrix.ecs_service }}" \
+            --force-new-deployment \
+            --region "${{ env.AWS_REGION }}"
