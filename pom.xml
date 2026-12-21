@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>com.notification</groupId>
+    <artifactId>scalable-notification-service</artifactId>
+    <version>0.0.1-SNAPSHOT</version>
+    <packaging>pom</packaging>
+
+    <name>scalable-notification-service</name>
+    <description>Root Maven aggregator for Scalable Notification Service microservices</description>
+
+    <!--
+      Aggregator POM: allows building common-sdk and all services in dependency order
+      from the repo root while letting each service keep its own Spring Boot parent.
+    -->
+    <modules>
+        <module>Common-SDK</module>
+        <module>Notification-API-Service</module>
+        <module>Notification-Processor</module>
+        <module>Channel-Worker</module>
+        <module>Audit-Service</module>
+    </modules>
+</project>

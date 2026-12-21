@@ -1,0 +1,12 @@
+# Local infra volumes & crash dumps
+volumes/
+hs_err_pid*.log
+*.log
+
+# Build & IDE
+**/target/
+.idea/
+*.iml
+.vscode/
+.DS_Store
+.github/modernize/

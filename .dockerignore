@@ -1,0 +1,9 @@
+# Exclude local data volumes, IDE metadata, logs, and build artifacts from Docker build context
+volumes/
+.idea/
+.vscode/
+.github/
+**/target/
+*.log
+hs_err_pid*.log
+.git/
