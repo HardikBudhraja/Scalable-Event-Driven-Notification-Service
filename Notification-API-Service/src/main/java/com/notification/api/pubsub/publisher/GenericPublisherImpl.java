@@ -1,0 +1,76 @@
+package com.notification.api.pubsub.publisher;
+
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import org.springframework.stereotype.Service;
+
+import com.notification.api.config.ApplicationProperties;
+import com.notification.api.pubsub.fallback.GenericFallbackPublisher;
+import com.notification.api.pubsub.primary.GenericProvider;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import tools.jackson.databind.ObjectMapper;
+
+@Slf4j 
+@Service 
+@RequiredArgsConstructor 
+public class GenericPublisherImpl implements GenericPublisher{
+
+	private final ObjectMapper objectMapper;
+	private final ApplicationProperties properties;
+
+    private final List<GenericProvider> genericProviders;
+    private final List<GenericFallbackPublisher> fallbackPublishers;
+
+	@Override 
+	public void sendDataToIngest(final Object object){
+		sendNotification(properties.getIngestTopic(), objectMapper.writeValueAsString(object));
+	}
+
+	@Override 
+	public void sendDataToAudit(final Object object){
+		sendNotification(properties.getAuditTopic(), objectMapper.writeValueAsString(object));
+	}
+
+	@Override
+	public void sendNotification(final String topic, final String message) {
+		log.info("Sending notification using generic publisher");
+
+		AtomicBoolean success = new AtomicBoolean(false);
+
+		genericProviders.forEach(provider -> {
+			boolean publisherStatus = provider.sendNotification(topic, message);
+			if(!success.get()){
+				success.set(publisherStatus);
+			}
+
+			if(publisherStatus){
+				log.info("Notification sent to topic : {} using provider : {}", topic, provider.getClass().getSimpleName());
+			}
+			else{
+				log.error("Error while publishing data for topic : {} using provider : {}", topic, provider.getClass().getSimpleName());
+			}
+		});
+
+		fallbackPublishers.forEach(fallback -> {
+			if(!success.get()){
+				boolean publisherStatus = fallback.sendNotification(topic, message);
+
+				if(publisherStatus){
+					success.set(true);
+					log.info("Notification sent to topic : {} using fallback provider : {}", topic, fallback.getClass().getSimpleName());
+				}
+				else{
+					log.error("Error while publishing data for topic : {} using fallback provider : {}", topic, fallback.getClass().getSimpleName());
+				}
+			}
+		});
+
+	}
+
+
+
+    
+}

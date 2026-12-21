@@ -1,0 +1,11 @@
+messaging:
+  providers:
+    kafka:
+      enabled: true
+    aws:
+      enabled: false
+  fallback:
+    rabbitmq:
+      enabled: false
+    mqtt:
+      enabled: false
