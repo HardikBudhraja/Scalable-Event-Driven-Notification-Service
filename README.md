@@ -144,3 +144,16 @@ k6 run -e SINGLE_USER=true load-test/k6-burst-test.js
 ## AWS ECS Fargate Deployment
 
 See [infra/aws/README.md](infra/aws/README.md) for CloudFormation deployment (`deploy.ps1`) and zero-cost teardown (`teardown.ps1`).
+
+---
+
+## Live AWS Demo Screenshots
+
+### 1. Create Notification Template (`POST /api/v1/template` - Swagger UI)
+![Create Template in Swagger UI](docs/screenshots/swagger-create-template.png)
+
+### 2. Send Notification with `Idempotency-Key` (`POST /api/v1/notification` - Swagger UI)
+![Send Notification in Swagger UI](docs/screenshots/swagger-send-notification.png)
+
+### 3. End-to-End Audit Trail (`GET /api/v1/audits/{notificationId}` - `ROUTED` -> `SENT`)
+![AWS Audit Timeline JSON](docs/screenshots/aws-audit-timeline.png)
