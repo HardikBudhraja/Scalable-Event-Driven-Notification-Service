@@ -5,12 +5,7 @@
 param(
     [string]$Region = "ap-south-1",
     [string]$StackName = "notification-service-ecs",
-    [Parameter(Mandatory = $true)][string]$MongoUri,
-    [Parameter(Mandatory = $true)][string]$RedisHost,
-    [int]$RedisPort = 6379,
-    [Parameter(Mandatory = $true)][string]$KafkaBootstrapServers,
-    [string]$MailHost = "localhost",
-    [int]$MailPort = 1025
+    [Parameter(Mandatory = $true)][string]$MongoUri
 )
 
 $ErrorActionPreference = "Stop"
@@ -26,12 +21,7 @@ aws cloudformation deploy `
   --capabilities CAPABILITY_IAM `
   --parameter-overrides `
     DesiredCount=0 `
-    MongoUri="$MongoUri" `
-    RedisHost="$RedisHost" `
-    RedisPort=$RedisPort `
-    KafkaBootstrapServers="$KafkaBootstrapServers" `
-    MailHost="$MailHost" `
-    MailPort=$MailPort
+    MongoUri="$MongoUri"
 
 Write-Host "2/4 Logging into ECR ($Registry)..."
 aws ecr get-login-password --region $Region | docker login --username AWS --password-stdin $Registry
@@ -63,12 +53,8 @@ aws cloudformation deploy `
   --capabilities CAPABILITY_IAM `
   --parameter-overrides `
     DesiredCount=1 `
-    MongoUri="$MongoUri" `
-    RedisHost="$RedisHost" `
-    RedisPort=$RedisPort `
-    KafkaBootstrapServers="$KafkaBootstrapServers" `
-    MailHost="$MailHost" `
-    MailPort=$MailPort
+    MongoUri="$MongoUri"
 
 $AlbUrl = aws cloudformation describe-stacks --region $Region --stack-name $StackName --query "Stacks[0].Outputs[?OutputKey=='AlbDnsName'].OutputValue" --output text
 Write-Host "Deployment complete! Public ALB URL: $AlbUrl"
+Write-Host "Swagger UI (Notification API): $AlbUrl/swagger-ui.html"

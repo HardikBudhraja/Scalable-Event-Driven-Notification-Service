@@ -16,21 +16,12 @@ Parameters:
     Type: String
     NoEcho: true
     Description: MongoDB Atlas connection string
-  RedisHost:
+  InfraAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+  InfraNodeType:
     Type: String
-    Description: Redis endpoint hostname (e.g. Upstash or ElastiCache)
-  RedisPort:
-    Type: Number
-    Default: 6379
-  KafkaBootstrapServers:
-    Type: String
-    Description: Kafka bootstrap servers (e.g. Redpanda/Confluent Cloud or EC2)
-  MailHost:
-    Type: String
-    Default: localhost
-  MailPort:
-    Type: Number
-    Default: 1025
+    Default: t3.small
 
 Resources:
   # ---------------- Networking (VPC + 2 Public Subnets across 2 AZs for ALB) ----------------
@@ -120,6 +111,63 @@ Resources:
           FromPort: 8086
           ToPort: 8086
           SourceSecurityGroupId: !Ref AlbSecurityGroup
+
+  InfraSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow Kafka (9092), Redis (6379), Mailpit SMTP (1025) only from ECS tasks
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 9092
+          ToPort: 9092
+          SourceSecurityGroupId: !Ref EcsTasksSecurityGroup
+        - IpProtocol: tcp
+          FromPort: 6379
+          ToPort: 6379
+          SourceSecurityGroupId: !Ref EcsTasksSecurityGroup
+        - IpProtocol: tcp
+          FromPort: 1025
+          ToPort: 1025
+          SourceSecurityGroupId: !Ref EcsTasksSecurityGroup
+
+  # ---------------- Single EC2 Infra Node (Kafka + Redis + Mailpit) ----------------
+  InfraNode:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: !Ref InfraNodeType
+      ImageId: !Ref InfraAmiId
+      SubnetId: !Ref PublicSubnetA
+      SecurityGroupIds: [!Ref InfraSecurityGroup]
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-infra'
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          set -euxo pipefail
+          fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+          dnf install -y docker
+          systemctl enable --now docker
+          PRIVATE_IP=$(ip -4 -o addr show scope global | awk 'NR==1{print $4}' | cut -d/ -f1)
+          test -n "$PRIVATE_IP"
+          echo "Resolved PRIVATE_IP=$PRIVATE_IP"
+
+          docker run -d --name redis --restart unless-stopped -p 6379:6379 redis:7-alpine
+          docker run -d --name mailpit --restart unless-stopped -p 1025:1025 -p 8025:8025 axllent/mailpit:latest
+          docker run -d --name kafka --restart unless-stopped -p 9092:9092 \
+            -e KAFKA_CFG_NODE_ID=1 \
+            -e KAFKA_KRAFT_CLUSTER_ID=4XfOVJGNThuAP7eoYu8tVg \
+            -e KAFKA_CFG_PROCESS_ROLES=controller,broker \
+            -e KAFKA_CFG_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 \
+            -e KAFKA_CFG_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093 \
+            -e KAFKA_CFG_ADVERTISED_LISTENERS=PLAINTEXT://${PRIVATE_IP}:9092 \
+            -e KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT \
+            -e KAFKA_CFG_CONTROLLER_LISTENER_NAMES=CONTROLLER \
+            -e KAFKA_CFG_INTER_BROKER_LISTENER_NAME=PLAINTEXT \
+            -e KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE=true \
+            -e KAFKA_HEAP_OPTS="-Xmx512m -Xms256m" \
+            bitnamilegacy/kafka:4.0.0-debian-12-r10
 
   # ---------------- ECR Repositories (Keep last 5 images) ----------------
   ApiEcrRepo:
@@ -275,14 +323,16 @@ Resources:
           PortMappings:
             - ContainerPort: 8080
           Environment:
+            - Name: JAVA_TOOL_OPTIONS
+              Value: -Xms128m -Xmx320m
             - Name: SPRING_MONGODB_URI
               Value: !Ref MongoUri
             - Name: SPRING_DATA_REDIS_HOST
-              Value: !Ref RedisHost
+              Value: !GetAtt InfraNode.PrivateIp
             - Name: SPRING_DATA_REDIS_PORT
-              Value: !Ref RedisPort
+              Value: '6379'
             - Name: SPRING_KAFKA_BOOTSTRAP_SERVERS
-              Value: !Ref KafkaBootstrapServers
+              Value: !Sub '${InfraNode.PrivateIp}:9092'
           LogConfiguration:
             LogDriver: awslogs
             Options:
@@ -306,14 +356,16 @@ Resources:
           PortMappings:
             - ContainerPort: 8081
           Environment:
+            - Name: JAVA_TOOL_OPTIONS
+              Value: -Xms128m -Xmx320m
             - Name: SPRING_MONGODB_URI
               Value: !Ref MongoUri
             - Name: SPRING_DATA_REDIS_HOST
-              Value: !Ref RedisHost
+              Value: !GetAtt InfraNode.PrivateIp
             - Name: SPRING_DATA_REDIS_PORT
-              Value: !Ref RedisPort
+              Value: '6379'
             - Name: SPRING_KAFKA_BOOTSTRAP_SERVERS
-              Value: !Ref KafkaBootstrapServers
+              Value: !Sub '${InfraNode.PrivateIp}:9092'
           LogConfiguration:
             LogDriver: awslogs
             Options:
@@ -337,16 +389,18 @@ Resources:
           PortMappings:
             - ContainerPort: 8083
           Environment:
+            - Name: JAVA_TOOL_OPTIONS
+              Value: -Xms128m -Xmx320m
             - Name: SPRING_DATA_REDIS_HOST
-              Value: !Ref RedisHost
+              Value: !GetAtt InfraNode.PrivateIp
             - Name: SPRING_DATA_REDIS_PORT
-              Value: !Ref RedisPort
+              Value: '6379'
             - Name: SPRING_KAFKA_BOOTSTRAP_SERVERS
-              Value: !Ref KafkaBootstrapServers
+              Value: !Sub '${InfraNode.PrivateIp}:9092'
             - Name: SPRING_MAIL_HOST
-              Value: !Ref MailHost
+              Value: !GetAtt InfraNode.PrivateIp
             - Name: SPRING_MAIL_PORT
-              Value: !Ref MailPort
+              Value: '1025'
           LogConfiguration:
             LogDriver: awslogs
             Options:
@@ -370,10 +424,12 @@ Resources:
           PortMappings:
             - ContainerPort: 8086
           Environment:
+            - Name: JAVA_TOOL_OPTIONS
+              Value: -Xms128m -Xmx320m
             - Name: SPRING_MONGODB_URI
               Value: !Ref MongoUri
             - Name: SPRING_KAFKA_BOOTSTRAP_SERVERS
-              Value: !Ref KafkaBootstrapServers
+              Value: !Sub '${InfraNode.PrivateIp}:9092'
           LogConfiguration:
             LogDriver: awslogs
             Options:

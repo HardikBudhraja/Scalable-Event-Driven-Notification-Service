@@ -15,14 +15,11 @@ This folder deploys the entire **Scalable Notification Service** onto AWS using 
    - `EcsTaskRole` is the runtime identity for the application container itself (least-privilege boundary if adding AWS SES/SQS later).
 4. **Cost Optimization for Portfolio Demos:**
    - Uses public subnets + `AssignPublicIp: ENABLED` instead of Private Subnets + NAT Gateway (saving ~\$32/month while keeping tasks protected behind SG chaining).
-   - Uses external free/serverless tiers for MongoDB Atlas (M0), Redis (Upstash/ElastiCache), and Kafka (Redpanda/Confluent Cloud).
+   - Runs Kafka, Redis, and Mailpit together on a single `t3.small` EC2 node inside the VPC (locked down by `InfraSecurityGroup` to accept traffic only from `EcsTasksSecurityGroup`), paired with MongoDB Atlas (M0 Free Tier).
 
 ## Quick Deploy
 ```powershell
-.\infra\aws\deploy.ps1 `
-  -MongoUri "mongodb+srv://<user>:<pass>@cluster.mongodb.net/notification-service" `
-  -RedisHost "<your-redis-host>" `
-  -KafkaBootstrapServers "<your-kafka-bootstrap>"
+.\infra\aws\deploy.ps1 -MongoUri "mongodb+srv://<user>:<pass>@cluster.mongodb.net/notification-service"
 ```
 
 ## Pause Without Deleting (Scale to Zero)
