@@ -1,5 +1,7 @@
 # Scalable Event-Driven Notification Service
 
+[![CI/CD - Build, Test, Docker & AWS ECS Deploy](https://github.com/HardikBudhraja/Scalable-Event-Driven-Notification-Service/actions/workflows/ci-cd.yml/badge.svg)](https://github.com/HardikBudhraja/Scalable-Event-Driven-Notification-Service/actions/workflows/ci-cd.yml)
+
 A production-oriented, event-driven notification platform built with **Java 21**, **Spring Boot 4.2.0**, **Apache Kafka (KRaft)**, **Redis**, **MongoDB**, **Docker**, and **AWS ECS Fargate**.
 
 ---
