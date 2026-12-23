@@ -61,8 +61,8 @@ jobs:
           context: .
           file: ${{ matrix.service }}/Dockerfile
           push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
   deploy-aws-ecs:
     name: Push to ECR & Deploy to ECS Fargate
